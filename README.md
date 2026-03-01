@@ -115,19 +115,70 @@ cc-remotework/
 ### 前置条件
 
 - Node.js >= 22
-- `@anthropic-ai/claude-agent-sdk`
-- QQ Bot appId + clientSecret（可选，用于通知推送）
-- OpenClaw 已安装且 gateway 运行中（用于 QQ Skill 触发）
+- Claude Code CLI 已安装并登录（`claude` 命令可用）
+- QQ Bot appId + clientSecret（可选，用于 QQ 通知推送）
+- OpenClaw 已安装且 gateway 运行中（可选，用于 QQ Skill 触发）
 
-### 安装和启动
+### 部署步骤
 
 ```bash
-cd /root/cc-remotework
+# 1. 克隆代码
+git clone https://github.com/lilywang-lx/cc-remotework-.git
+cd cc-remotework-
+
+# 2. 安装依赖
 npm install
-npm start        # tsc 编译 + node 启动
+
+# 3. 创建配置文件（从示例复制，修改为自己的配置）
+cp projects.example.json projects.json
+# 编辑 projects.json：
+#   - projects: 修改为你服务器上的项目路径
+#   - qq: 填入 QQ Bot 凭证（不需要 QQ 通知可以留空）
+
+# 4. 编译 + 启动
+npm start
+
+# 5. 验证
+curl http://localhost:8000/
+# 返回 {"status":"ok","service":"cc-remotework"} 即成功
 ```
 
-服务默认监听 `0.0.0.0:8000`。
+### 保持后台运行
+
+```bash
+# 方式 1：tmux
+tmux new -s cc-work
+npm start
+# Ctrl+B D 退出 tmux
+
+# 方式 2：systemd（推荐生产环境）
+cat > /etc/systemd/system/cc-remotework.service << 'EOF'
+[Unit]
+Description=CC-RemoteWork Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/cc-remotework-
+ExecStart=/usr/bin/npm start
+Restart=on-failure
+RestartSec=5
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl enable --now cc-remotework
+```
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `PORT` | `8000` | 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `BASE_URL` | `http://<你的IP>:8000` | 返回给用户的链接前缀 |
 
 ### 验证
 
@@ -138,8 +189,8 @@ curl http://localhost:8000/
 # API 快速自测（12 项）
 bash test-api.sh
 
-# 浏览器访问
-http://43.139.13.161:8000/s/{sessionId}
+# 浏览器访问会话页面
+http://<你的IP>:8000/s/{sessionId}
 ```
 
 ## 配置说明
