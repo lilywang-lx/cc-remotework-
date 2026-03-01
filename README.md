@@ -1,257 +1,357 @@
 # CC-RemoteWork
 
-> 通过手机 QQ 发指令，在 Web 页面上与 Claude Code 实时交互的远程开发平台
+通过手机 QQ 远程控制服务器上的 Claude Code，在 Web 页面实时查看进度、处理权限确认。
 
-## 项目定位
+## 解决什么问题
 
-解决一个核心痛点：**不在电脑前时，也能通过手机完整地使用 Claude Code 进行开发工作**。
+**不在电脑前时，也能通过手机完整使用 Claude Code 进行开发工作。**
 
-不是简单的"发指令-收结果"，而是和现在 SSH 终端里一样的**完整交互体验**：看到实时输出、确认操作、查看代码变更、多轮对话。
+不是简单的"发指令-收结果"，而是完整的交互体验：实时输出流、权限确认弹窗、多轮对话、断线重连。
 
-## 架构概览
+## 架构
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  手机端                                                  │
-│                                                         │
-│  ┌──────────┐         ┌─────────────────────────────┐   │
-│  │  QQ 对话  │         │  Web 页面（手机浏览器）       │   │
-│  │          │         │                             │   │
-│  │ • 发起任务 │ ──链接──→│ • CC 实时输出流              │   │
-│  │ • 选择项目 │         │ • 代码高亮 / Diff 展示       │   │
-│  │ • 状态通知 │         │ • 确认/拒绝/中断 按钮        │   │
-│  │ • 简单确认 │         │ • 多轮对话输入框             │   │
-│  └──────────┘         │ • 完整对话历史               │   │
-│                       └─────────────────────────────┘   │
-└─────────────────────────┬───────────────────────────────┘
-                          │
-                          │ HTTPS + WebSocket
-                          │
-┌─────────────────────────┴───────────────────────────────┐
-│  服务器 (43.139.13.161)                                  │
-│                                                         │
-│  ┌───────────────────────────────────────────────────┐  │
-│  │              cc-remotework 服务                     │  │
-│  │                                                   │  │
-│  │  ┌─────────────┐  ┌──────────┐  ┌─────────────┐  │  │
-│  │  │ Web Server   │  │ 会话管理  │  │ QQ 通知模块  │  │  │
-│  │  │ HTTP + WS    │  │          │  │             │  │  │
-│  │  │ • 页面渲染   │  │ • 项目   │  │ • 发链接    │  │  │
-│  │  │ • WebSocket  │  │   上下文  │  │ • 发摘要    │  │  │
-│  │  │   双向通信   │  │ • 记忆   │  │ • 状态通知  │  │  │
-│  │  │ • Token鉴权  │  │   加载   │  │             │  │  │
-│  │  └──────┬──────┘  │ • 生命   │  └──────┬──────┘  │  │
-│  │         │         │   周期   │         │         │  │
-│  │         │         └────┬─────┘         │         │  │
-│  │         └──────────────┼───────────────┘         │  │
-│  │                        │                          │  │
-│  │              ┌─────────┴──────────┐               │  │
-│  │              │  Agent SDK 执行层   │               │  │
-│  │              │                    │               │  │
-│  │              │ • createSession()  │               │  │
-│  │              │ • stream() 流式输出 │               │  │
-│  │              │ • canUseTool 拦截  │               │  │
-│  │              │ • 多轮 send()     │               │  │
-│  │              └────────────────────┘               │  │
-│  └───────────────────────────────────────────────────┘  │
-│                                                         │
-│  ┌───────────────────┐                                  │
-│  │ OpenClaw + QQ Bot  │ ← cc-remotework 调用其 API 发QQ │
-│  │ (已有，独立运行)    │                                  │
-│  └───────────────────┘                                  │
-└─────────────────────────────────────────────────────────┘
+QQ 用户
+  │
+  │ /cc 你好
+  ▼
+OpenClaw (nativeSkills: true)
+  │ 识别 /cc 命令 → 触发 claude-code Skill
+  ▼
+claude-code.sh (自定义 Skill 脚本)
+  │ POST /api/cc
+  ▼
+cc-remotework 服务 (Node.js, 端口 8000)
+  ├── HTTP Server ── 静态页面 + REST API
+  ├── WebSocket ──── 前端实时通信
+  ├── Session Manager ── 会话生命周期 + QQ 通知
+  ├── CC Executor ── Agent SDK query() 调用
+  └── QQ Notifier ── QQ Bot API 消息推送
+        │                 ├── 被动回复（首条，带 msg_id）
+        ▼                 └── 主动消息（后续，带 msg_seq）
+  Claude Code (Agent SDK)
 ```
 
 ## 核心功能
 
-### F1：项目选择与会话创建
+### QQ → Web 会话
 
-用户通过 QQ 发 `/cc`，系统展示可用项目列表（从配置读取），用户选择后：
-1. 创建 Agent SDK session，cwd 设为项目目录
-2. 加载项目记忆文件（current-task.md、CLAUDE.md 等）作为上下文
-3. 生成 Web 页面链接，发回 QQ
-4. 用户打开链接，进入完整交互界面
+- QQ 发 `/cc <指令>` → 创建 Web 会话 → 返回链接
+- 带指令时自动开始执行，不带指令创建空会话
+- 支持单聊和群聊
 
-### F2：Web 实时交互页面
+### Web 实时交互
 
-核心体验，等同于当前 SSH 终端里的 Claude Code：
-- **实时输出流**：CC 的回复逐字/逐块显示（通过 WebSocket 推送 stream 事件）
-- **用户输入**：输入框发送消息，等同于在终端里打字
-- **工具确认**：CC 要执行操作时，页面弹出确认卡片（工具名、参数、[允许]/[拒绝]）
-- **代码展示**：代码块语法高亮，文件变更 Diff 展示
-- **对话历史**：完整的多轮对话滚动显示
+- Claude Code 流式输出逐块显示（WebSocket 推送）
+- Markdown 渲染 + 代码语法高亮（marked.js v9.1.6 + highlight.js）
+- 工具调用权限弹窗：显示工具名、参数、原因，允许/拒绝
+- 多轮对话输入框
+- 断线自动重连 + 历史记录恢复
 
-### F3：QQ 通知与简单交互
+### QQ 状态通知
 
-QQ 端负责轻量级交互：
-- 发起任务 / 选择项目
-- 收到状态通知（"任务开始"、"需要确认"、"任务完成"）
-- 简单确认（对于不想打开页面的场景）
-- 接收结果摘要 + Web 链接
+| 事件 | 通知内容 |
+|------|----------|
+| 需要权限确认 | `⚠️ CC 需要确认: {工具名}` |
+| 任务完成 | `✅ CC 完成（{耗时}s，${费用}）` |
+| 出错 | `❌ CC 出错: {错误信息}` |
 
-### F4：会话管理
+通知目标优先级：Skill 调用者 openid > 配置文件 notifyTarget。
+消息策略：首条通知走被动回复（msg_id），后续走主动消息（msg_seq）。
 
-- **按项目隔离**：每个项目独立 session，上下文不串
-- **会话持久化**：session ID 持久存储，断连后可恢复（Agent SDK 的 resumeSession）
-- **超时策略**：空闲 30 分钟自动挂起（释放 CC 进程），用户回来后自动恢复
-- **手动控制**：用户可以"新建对话"/"切换项目"/"结束会话"
+### 断连恢复（Resume）
 
-### F5：安全
+- QQ 发 `/cc resume` → 自动读取最新 CLI 会话 ID → 创建 Web 会话恢复上下文
+- `/cc resume <uuid>` → 恢复指定会话
+- 底层通过 Agent SDK 的 `resume` 参数，从 `~/.claude/history.jsonl` 获取 SDK session ID
 
-- **Token URL 鉴权**：每个 session 生成唯一 token（`/s/{random}`），知道链接才能访问
-- **Token 过期**：24 小时无活动自动失效
-- **用户白名单**：只有指定 QQ OpenID 可以使用
-- **操作分级**：安全操作（Read/Grep）自动放行，危险操作（Bash/Write/Edit）通过 canUseTool 拦截确认
+### 多项目支持
 
-## 技术栈
+通过 `projects.json` 配置多个项目，每个项目有独立的工作目录（cwd），CC 在对应目录下执行操作。
 
-| 组件 | 技术 | 说明 |
-|------|------|------|
-| 运行时 | Node.js 22 | 和 Claude Code 一致 |
-| CC 驱动 | @anthropic-ai/claude-agent-sdk | POC 已验证 |
-| Web 服务 | 原生 HTTP + ws 库 | 轻量，不引入框架 |
-| 前端页面 | 纯 HTML + CSS + JS | 手机优先，不用框架 |
-| 代码高亮 | highlight.js | 轻量级语法高亮 |
-| Markdown | marked | Markdown → HTML |
-| QQ 通知 | 调用 OpenClaw Gateway API | 复用现有 QQ Bot 通道 |
-| 进程管理 | pm2 | 守护进程 + 日志 |
+### QQ 直接对话模式（qqOnly）
 
-## 项目配置（projects.json）
-
-```json
-{
-  "projects": [
-    {
-      "id": "cc-remotework",
-      "name": "CC-RemoteWork",
-      "cwd": "/root/cc-remotework",
-      "description": "QQ→CC 远程开发平台",
-      "memoryFiles": ["current-task.md"]
-    },
-    {
-      "id": "invest-research",
-      "name": "投研分析系统",
-      "cwd": "/root/invest-research",
-      "description": "AI 投资研究分析"
-    },
-    {
-      "id": "qqbot",
-      "name": "QQ Bot 插件",
-      "cwd": "/root/.openclaw/extensions/qqbot",
-      "description": "OpenClaw QQ Bot"
-    }
-  ],
-  "security": {
-    "allowedOpenIds": ["你的QQ OpenID"],
-    "tokenExpireHours": 24,
-    "sessionIdleMinutes": 30
-  },
-  "server": {
-    "port": 3399,
-    "host": "0.0.0.0"
-  }
-}
-```
-
-## 用户流程
-
-### 流程 1：发起新任务
-
-```
-1. QQ: /cc
-2. QQ Bot → cc-remotework API: 创建会话请求
-3. cc-remotework → QQ:
-   "选择项目：
-    [1] CC-RemoteWork（进行中：架构设计）
-    [2] 投研分析系统
-    [3] QQ Bot 插件"
-4. 用户: 1
-5. cc-remotework:
-   - 创建 Agent SDK session（cwd=/root/cc-remotework）
-   - 注入项目上下文和记忆
-   - 生成 token URL
-6. cc-remotework → QQ:
-   "已进入 CC-RemoteWork 项目
-    上次进度：Agent SDK POC 验证通过
-    👉 打开工作台: http://43.139.13.161:3399/s/a1b2c3..."
-7. 用户打开链接 → Web 页面加载，WebSocket 连接
-8. 用户在 Web 页面输入需求，开始交互
-```
-
-### 流程 2：断连恢复
-
-```
-1. 用户关闭了页面（或网络断开）
-2. cc-remotework: session 保持活跃（30分钟内）
-3. 用户重新打开链接 → 恢复对话历史 + WebSocket 重连
-4. 或: QQ 发 /cc → 检测到活跃 session → 直接发送链接
-```
-
-### 流程 3：canUseTool 确认
-
-```
-1. CC 准备写文件 → canUseTool 触发
-2. cc-remotework → Web 页面(WebSocket):
-   {
-     type: "permission_request",
-     tool: "Write",
-     input: { file_path: "/root/xx/src/app.ts", content: "..." },
-     requestId: "xxx"
-   }
-3. Web 页面显示确认卡片:
-   ┌─────────────────────────────┐
-   │ ⚠️ CC 请求写入文件            │
-   │ 📄 /root/xx/src/app.ts      │
-   │ [查看内容变更]               │
-   │                             │
-   │   [✅ 允许]    [❌ 拒绝]     │
-   └─────────────────────────────┘
-4. 用户点击 → WebSocket 回传 → canUseTool resolve
-5. 同时可选 → QQ 也发一条通知（用户可在 QQ 里快速确认）
-```
+通过 `/api/qq-message` 接口，CC 的输出直接通过 QQ 消息返回，不需要打开 Web 页面。适合简单查询场景。
 
 ## 目录结构
 
 ```
 cc-remotework/
-├── README.md              ← 本文件
-├── package.json
-├── projects.json           ← 项目配置
 ├── src/
-│   ├── index.ts            ← 入口，启动服务
-│   ├── server.ts           ← HTTP + WebSocket 服务
-│   ├── session-manager.ts  ← 会话生命周期管理
-│   ├── cc-executor.ts      ← Agent SDK 封装
-│   ├── qq-notifier.ts      ← QQ 消息通知（调 OpenClaw API）
-│   └── auth.ts             ← Token 鉴权
+│   ├── index.ts           # 入口，加载配置并启动服务
+│   ├── config.ts          # 配置加载（项目列表 + QQ 配置）
+│   ├── server.ts          # HTTP + WebSocket 服务
+│   ├── session-manager.ts # 会话管理（状态、历史、权限、QQ 通知）
+│   ├── cc-executor.ts     # Agent SDK 调用封装
+│   └── qq-notifier.ts     # QQ Bot API（Token 管理 + 消息发送）
 ├── public/
-│   ├── index.html          ← Web 交互页面
-│   ├── style.css           ← 样式（手机优先）
-│   └── app.js              ← 前端 WebSocket + UI 逻辑
-└── poc/                    ← 已验证的 POC 代码
-    ├── test2-canuse.mjs
-    ├── test5-dangerous.mjs
-    └── test6-session.mjs
+│   ├── index.html         # Web 页面（暗色主题，手机优先）
+│   ├── app.js             # 前端逻辑（WS 通信、Markdown 渲染、权限弹窗）
+│   └── style.css          # 样式
+├── projects.json          # 项目 + QQ 配置
+├── test-api.sh            # API 快速自测脚本
+├── TEST-CASES.md          # 完整测试用例
+├── package.json
+└── tsconfig.json
 ```
 
-## 实施计划
+### OpenClaw Skill（独立维护）
 
-### Phase 1：核心链路（先跑通）
-1. Web 服务 + WebSocket 基础通信
-2. Agent SDK session 管理（创建/stream/send）
-3. Web 页面：对话输入 + 实时输出显示
-4. canUseTool → WebSocket → 页面确认按钮 → 回传
+```
+~/.openclaw/workspace/skills/claude-code/
+├── SKILL.md               # Skill 描述 + AI 决策指南 + 命令定义
+├── scripts/
+│   └── claude-code.sh     # 桥接脚本，curl 调用 /api/cc
+└── _meta.json             # Skill 元信息
+```
 
-### Phase 2：QQ 集成
-5. QQ 通知模块（调 OpenClaw API 发消息）
-6. `/cc` 命令入口 → 项目选择 → 生成链接
+这是我们自行开发的 OpenClaw workspace Skill，不是 OpenClaw 内置的。
+内置的 `coding-agent` Skill 是直接通过 PTY 跑 claude CLI，我们的方案走 Web 会话，支持远程交互和 QQ 通知。
 
-### Phase 3：体验完善
-7. 代码高亮 + Markdown 渲染
-8. 断连恢复 + 会话持久化
-9. 会话超时自动挂起/恢复
+**关键配置：** OpenClaw 的 `commands.nativeSkills` 必须设为 `true`（默认 `"auto"` 对 QQ Bot 不生效）。
 
-### Phase 4：生产化
-10. Token 鉴权 + 安全加固
-11. pm2 部署 + 日志
-12. 错误处理 + 边界情况
+## 快速开始
+
+### 前置条件
+
+- Node.js >= 22
+- `@anthropic-ai/claude-agent-sdk`
+- QQ Bot appId + clientSecret（可选，用于通知推送）
+- OpenClaw 已安装且 gateway 运行中（用于 QQ Skill 触发）
+
+### 安装和启动
+
+```bash
+cd /root/cc-remotework
+npm install
+npm start        # tsc 编译 + node 启动
+```
+
+服务默认监听 `0.0.0.0:8000`。
+
+### 验证
+
+```bash
+# 健康检查
+curl http://localhost:8000/
+
+# API 快速自测（12 项）
+bash test-api.sh
+
+# 浏览器访问
+http://43.139.13.161:8000/s/{sessionId}
+```
+
+## 配置说明
+
+`projects.json` 格式：
+
+```json
+{
+  "projects": [
+    {
+      "id": "server",
+      "name": "服务器（根目录）",
+      "cwd": "/root"
+    },
+    {
+      "id": "invest-research",
+      "name": "投资研究分析",
+      "cwd": "/root/invest-research"
+    },
+    {
+      "id": "cc-remotework",
+      "name": "CC-RemoteWork",
+      "cwd": "/root/cc-remotework"
+    }
+  ],
+  "qq": {
+    "appId": "QQ Bot appId",
+    "clientSecret": "QQ Bot clientSecret",
+    "notifyTarget": "用户 openid（留空则不推送）",
+    "notifyType": "c2c"
+  }
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `projects[].id` | 项目唯一标识，API 中使用 |
+| `projects[].name` | 显示名称 |
+| `projects[].cwd` | Claude Code 工作目录 |
+| `qq.appId` | QQ Bot 应用 ID |
+| `qq.clientSecret` | QQ Bot 密钥 |
+| `qq.notifyTarget` | 默认通知目标 openid，留空跳过 |
+| `qq.notifyType` | `c2c`（单聊）或 `group`（群聊） |
+
+环境变量（可选覆盖）：
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `PORT` | `8000` | 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `BASE_URL` | `http://43.139.13.161:8000` | 返回给用户的链接前缀 |
+
+## API 接口
+
+### GET /
+
+健康检查。返回 `{ "status": "ok", "service": "cc-remotework" }`
+
+### GET /api/projects
+
+项目列表。返回 `[{ "id": "...", "name": "..." }]`
+
+### POST /api/sessions
+
+Web 端创建会话。
+
+```json
+// 请求
+{ "projectId": "cc-remotework" }
+
+// 响应
+{ "sessionId": "abc123", "projectId": "cc-remotework", "url": "/s/abc123" }
+```
+
+### POST /api/cc
+
+QQ Skill 创建会话（核心接口）。
+
+```json
+// 请求
+{
+  "openid": "用户 QQ openid",       // 必填
+  "prompt": "用户指令",              // 可选，不填创建空会话
+  "projectId": "项目ID",            // 可选，默认第一个项目
+  "type": "c2c",                    // 可选，c2c 或 group
+  "msgId": "消息ID",                // 可选，有值则首条通知走被动回复
+  "resume": true                    // 可选，true=自动获取最新会话，"uuid"=指定会话
+}
+
+// 响应
+{
+  "sessionId": "abc123",
+  "url": "http://43.139.13.161:8000/s/abc123",
+  "projectId": "cc-remotework",
+  "resumed": "sdk-session-id"       // 仅 resume 时返回
+}
+```
+
+### POST /api/qq-message
+
+QQ 直接消息（结果通过 QQ 返回，不需要 Web）。
+
+```json
+// 请求
+{
+  "openid": "用户 openid",          // 必填
+  "text": "查看磁盘",               // 必填
+  "type": "c2c",                    // 可选
+  "msgId": "消息ID",                // 可选
+  "sessionId": "已有会话ID",         // 可选，有则继续会话
+  "resume": true                    // 可选
+}
+
+// 响应
+{ "sessionId": "abc123", "continued": false }
+```
+
+### WebSocket /ws/{sessionId}
+
+实时双向通信。
+
+**客户端 → 服务端：**
+
+```json
+{ "type": "user_message", "text": "你好" }
+{ "type": "permission_response", "requestId": "xxx", "allowed": true }
+```
+
+**服务端 → 客户端：**
+
+```json
+{ "type": "connected", "sessionId": "...", "projectName": "..." }
+{ "type": "status", "status": "idle | running | waiting_permission" }
+{ "type": "assistant_text", "text": "..." }
+{ "type": "tool_use", "tool": "Bash", "input": {...} }
+{ "type": "permission_request", "requestId": "...", "tool": "...", "input": {...}, "reason": "..." }
+{ "type": "turn_end", "subtype": "success", "result": "...", "cost_usd": 0.01, "duration_ms": 2500 }
+{ "type": "history", "entries": [...] }
+{ "type": "error", "message": "..." }
+```
+
+## QQ Skill 使用
+
+Skill 位置：`~/.openclaw/workspace/skills/claude-code/`
+
+```bash
+# QQ 发送
+/cc 查看磁盘使用情况    # 带指令，自动执行
+/cc                     # 不带指令，创建空会话
+/cc resume              # 恢复最近 CLI 断连会话
+/cc resume <uuid>       # 恢复指定会话
+```
+
+## 用户流程
+
+### 发起任务
+
+```
+1. QQ 发 /cc 你好
+2. OpenClaw 识别 /cc → 触发 claude-code Skill
+3. Skill 脚本调 POST /api/cc
+4. 创建 Web 会话 + 自动开始执行
+5. QQ 收到回复：🤖 CC 已收到指令... 📎 查看详情: http://...
+6. 打开链接 → Web 页面实时显示 CC 输出
+7. CC 需要权限时 → 页面弹窗 + QQ 收 ⚠️ 通知
+8. CC 完成时 → QQ 收 ✅ 通知
+```
+
+### 权限确认
+
+```
+1. CC 执行到需要确认的工具（如 Bash、Write）
+2. Web 页面弹出确认卡片：工具名 + 参数 + 原因
+3. QQ 推送 ⚠️ 通知提醒打开页面
+4. 用户点击 允许/拒绝
+5. CC 继续执行或终止
+```
+
+### 断连恢复
+
+```
+1. SSH 断连，出门在外
+2. QQ 发 /cc resume → 自动恢复最近 CLI 会话
+3. 打开链接 → 发消息时 CC 以 resume 模式恢复上下文
+```
+
+## 技术栈
+
+| 组件 | 技术 | 说明 |
+|------|------|------|
+| 运行时 | Node.js 22 + TypeScript 5.7 | strict 模式 |
+| CC 驱动 | `@anthropic-ai/claude-agent-sdk` | query() 流式调用 |
+| 通信 | `ws` | WebSocket 双向通信 |
+| QQ 通知 | QQ Bot 官方 HTTP API v2 | 被动回复 + 主动消息，独立 Token 管理 |
+| 前端 | 原生 HTML/CSS/JS | 手机优先，暗色主题 |
+| Markdown | marked.js v9.1.6 | v17 API 不兼容，锁定 v9 |
+| 代码高亮 | highlight.js 11.9.0 | 语法高亮 |
+
+## 已知限制
+
+- QQ 主动消息每月每用户限 4 条，超额发送失败
+- 被动回复 60 分钟有效，超时后降级为主动消息
+- 用户可在 QQ 客户端关闭机器人主动消息推送
+- marked.js 必须锁定 v9.1.6（v17 API 不兼容导致页面空白）
+
+## 开发进度
+
+- [x] **Phase 1：核心链路** — Web ↔ CC 完整交互（对话、权限弹窗、多轮会话、断线重连）
+- [x] **Phase 2：QQ 集成** — `/cc` 创建会话 → Web 链接 → QQ 状态通知
+- [x] **Resume：断连恢复** — SDK session ID 捕获 + CLI history 读取
+- [x] **多项目支持** — projects.json 配置多项目，CC 按项目切换工作目录
+- [x] **QQ 通知修复** — 被动回复（msg_id）+ 主动消息（msg_seq）
+- [x] **OpenClaw Skill 修复** — nativeSkills 启用 + Skill 触发正常
+- [ ] **Phase 3：体验完善** — 会话超时回收、前端项目选择、结果摘要
+- [ ] **Phase 4：生产化** — Token 鉴权、pm2 守护、日志持久化、安全加固

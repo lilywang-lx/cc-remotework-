@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>CC-RemoteWork</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github-dark.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/marked@9.1.6/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/highlight.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header id="header">
+      <div class="header-left">
+        <span class="logo">CC</span>
+        <span id="project-name">RemoteWork</span>
+      </div>
+      <div id="status-badge" class="badge idle">空闲</div>
+    </header>
+
+    <main id="messages"></main>
+
+    <!-- 权限弹窗 -->
+    <div id="permission-modal" class="modal hidden">
+      <div class="modal-content">
+        <div class="modal-title">权限请求</div>
+        <div id="permission-tool" class="permission-tool"></div>
+        <pre id="permission-input" class="permission-input"></pre>
+        <div id="permission-reason" class="permission-reason"></div>
+        <div class="modal-actions">
+          <button id="btn-deny" class="btn btn-deny">拒绝</button>
+          <button id="btn-allow" class="btn btn-allow">允许</button>
+        </div>
+      </div>
+    </div>
+
+    <footer id="input-area">
+      <div class="input-wrap">
+        <textarea id="input" rows="1" placeholder="发送消息..."></textarea>
+        <button id="btn-send" class="btn-send" disabled>↑</button>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

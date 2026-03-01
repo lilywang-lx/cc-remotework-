@@ -1,0 +1,15 @@
+{
+  "projects": [
+    {
+      "id": "my-project",
+      "name": "我的项目",
+      "cwd": "/path/to/your/project"
+    }
+  ],
+  "qq": {
+    "appId": "",
+    "clientSecret": "",
+    "notifyTarget": "",
+    "notifyType": "c2c"
+  }
+}
